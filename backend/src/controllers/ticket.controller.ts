@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import prisma from '../config/db';
-import { TicketPriority, TicketStatus } from '@prisma/client';
+import { type Ticket, Prisma, TicketPriority, TicketStatus } from '@prisma/client';
 
 const createTicketSchema = z.object({
   serviceId: z.string(),
@@ -29,27 +29,39 @@ export const createTicket = async (req: Request, res: Response, next: NextFuncti
     if (priorityType === 'EMERGENCY') priorityScore = 100;
     if (priorityType === 'APPOINTMENT') priorityScore = 50;
 
-    // Generate token number (using a robust atomic-like approach, or fallback to random hash for demo)
-    // To be perfectly race-condition free without raw sequences, we can use a random short string
-    // e.g., T-XXXX
-    const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
-    const tokenNumber = `T-${randomPart}`;
-
-    const ticket = await prisma.$transaction(async (tx) => {
-      return tx.ticket.create({
-        data: {
-          ticketNumber: tokenNumber,
-          userId,
-          queueId: queue.id,
-          serviceId: service.id,
-          branchId: service.branchId,
-          priorityType,
-          priorityScore,
-          status: 'WAITING',
-          estimatedWait: 15, // Simplified ETA for now
+    const maxAttempts = 5;
+    let ticket: Ticket | undefined;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
+      try {
+        ticket = await prisma.ticket.create({
+          data: {
+            ticketNumber: `T-${randomPart}`,
+            userId,
+            queueId: queue.id,
+            serviceId: service.id,
+            branchId: service.branchId,
+            priorityType,
+            priorityScore,
+            status: 'WAITING',
+            estimatedWait: 15,
+          }
+        });
+        break;
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+          throw error;
         }
-      });
-    });
+        const target = error.meta?.target;
+        if (!Array.isArray(target) || target.length !== 2 ||
+            !target.includes('queueId') || !target.includes('ticketNumber')) {
+          throw error;
+        }
+      }
+    }
+    if (!ticket) {
+      return res.status(503).json({ success: false, message: 'Unable to allocate a token. Please retry.' });
+    }
 
     // Emit event
     const io = (req as any).io;
