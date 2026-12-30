@@ -201,6 +201,8 @@ model Ticket {
 
   servingAtCounter Counter?    @relation("CurrentServingTicket")
   review           Review?
+
+  @@unique([queueId, ticketNumber])
 }
 
 model Appointment {
